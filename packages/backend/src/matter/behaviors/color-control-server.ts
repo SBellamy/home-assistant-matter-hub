@@ -39,6 +39,12 @@ export function consumePendingColorStaging(
   return data;
 }
 
+// For a level command that turns the light on. The color stays staged until HA
+// reports the light on, so an On right behind it still lands in the same call.
+export function peekPendingColorStaging(entityId: string): object | undefined {
+  return pendingColorStaging.get(entityId);
+}
+
 export type ColorControlMode =
   | ColorControl.ColorMode.CurrentHueAndCurrentSaturation
   | ColorControl.ColorMode.CurrentXAndCurrentY

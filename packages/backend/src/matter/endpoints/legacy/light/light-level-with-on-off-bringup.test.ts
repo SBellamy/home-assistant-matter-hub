@@ -210,6 +210,103 @@ describe("level WithOnOff turns Matter OnOff on", () => {
   });
 });
 
+// Matter 1.6.7.6: a WithOnOff command that ends at the minimum level turns the
+// light off. Level 0 is raised to the minimum before it gets here.
+describe("level WithOnOff at the minimum level", () => {
+  const moveWithOnOff = (level: number) => (agent: Agent) =>
+    agent.levelControl.moveToLevelWithOnOff({
+      level,
+      transitionTime: null,
+      ...noOptions,
+    });
+
+  async function mountOn(brightness = 128) {
+    const light = hsLight(`light.min_${counter}`);
+    light.state.state = "on";
+    Object.assign(light.state.attributes, { brightness });
+    const endpoint = await mount(light);
+    calls.length = 0;
+    return endpoint;
+  }
+
+  it.each([0, 1])("turns the light off on level %i", async (level) => {
+    const endpoint = await mountOn();
+
+    await act(endpoint, moveWithOnOff(level));
+
+    expect(onOf(endpoint)).toBe(false);
+    expect(calls.map((c) => c.action)).toEqual(["homeassistant.turn_off"]);
+  });
+
+  it("turns off a light that already sits at the minimum", async () => {
+    const endpoint = await mountOn(1);
+
+    await act(endpoint, moveWithOnOff(1));
+
+    expect(onOf(endpoint)).toBe(false);
+    expect(calls.map((c) => c.action)).toEqual(["homeassistant.turn_off"]);
+  });
+
+  it("does not turn on a light that is off", async () => {
+    const endpoint = await mount(hsLight(`light.min_${counter}`));
+    calls.length = 0;
+
+    await act(endpoint, moveWithOnOff(1));
+
+    expect(onOf(endpoint)).toBe(false);
+    expect(calls.map((c) => c.action)).not.toContain("light.turn_on");
+  });
+
+  it("follows a slider that touches the minimum and goes up again", async () => {
+    const endpoint = await mountOn();
+
+    await act(endpoint, moveWithOnOff(1));
+    await act(endpoint, moveWithOnOff(100));
+
+    expect(onOf(endpoint)).toBe(true);
+    expect(calls).toEqual([
+      { action: "homeassistant.turn_off" },
+      { action: "light.turn_on", data: { brightness: 100 } },
+    ]);
+  });
+
+  it("dims to the minimum without OnOff", async () => {
+    const endpoint = await mountOn();
+
+    await act(endpoint, (agent) =>
+      agent.levelControl.moveToLevel({
+        level: 1,
+        transitionTime: null,
+        ...noOptions,
+      }),
+    );
+
+    expect(onOf(endpoint)).toBe(true);
+    expect(calls).toEqual([
+      { action: "light.turn_on", data: { brightness: 1 } },
+    ]);
+  });
+
+  it.each([
+    ["stepWithOnOff", false, "homeassistant.turn_off"],
+    ["step", true, "light.turn_on"],
+  ])("%s down to the minimum leaves OnOff %s", async (command, on, action) => {
+    const endpoint = await mountOn(20);
+
+    await act(endpoint, (agent) =>
+      agent.levelControl[command]({
+        stepMode: 1,
+        stepSize: 50,
+        transitionTime: null,
+        ...noOptions,
+      }),
+    );
+
+    expect(onOf(endpoint)).toBe(on);
+    expect(calls.map((c) => c.action)).toEqual([action]);
+  });
+});
+
 describe("level WithOnOff on a cover shown as a light", () => {
   it("leaves OnOff off when the level closes the cover", async () => {
     const entityId = `cover.lw_${counter}`;

@@ -15,6 +15,7 @@ import { FabricManager } from "@matter/main/protocol";
 import { BridgeDataProvider } from "../../services/bridges/bridge-data-provider.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import type { FeatureSelection } from "../../utils/feature-selection.js";
+import { peekPendingColorStaging } from "./color-control-server.js";
 import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import { setOptimisticOnOff } from "./on-off-server.js";
@@ -245,12 +246,15 @@ export class LevelControlServerBase extends FeaturedBase {
       Math.min(this.maxLevel, currentLevel + stepSize * direction),
     );
 
+    const targetPercent = targetLevel / this.maxLevel;
+    const action = config.moveToLevelPercent(targetPercent, this.agent);
+    if (this.turnOffAtMinLevel(withOnOff, targetLevel, action.action)) {
+      return;
+    }
     if (currentLevel === targetLevel) {
       return;
     }
-
-    const targetPercent = targetLevel / this.maxLevel;
-    const action = config.moveToLevelPercent(targetPercent, this.agent);
+    this.applyStagedColor(action);
     this.applyTransition(action, transitionTime);
 
     // Update currentLevel immediately so controllers get instant feedback
@@ -353,6 +357,11 @@ export class LevelControlServerBase extends FeaturedBase {
       }
     }
 
+    const action = config.moveToLevelPercent(levelPercent, this.agent);
+    if (this.turnOffAtMinLevel(withOnOff, level, action.action)) {
+      return;
+    }
+
     const current = config.getValuePercent(
       homeAssistant.entity.state,
       this.agent,
@@ -372,7 +381,7 @@ export class LevelControlServerBase extends FeaturedBase {
     ) {
       return;
     }
-    const action = config.moveToLevelPercent(levelPercent, this.agent);
+    this.applyStagedColor(action);
     this.applyTransition(action, transitionTime);
     // Update currentLevel immediately so controllers get instant feedback
     // in the command response. Without this, Apple Home reads the stale
@@ -403,6 +412,45 @@ export class LevelControlServerBase extends FeaturedBase {
         transition: Seconds.fractionalOf(transitionTime),
       };
     }
+  }
+
+  // A color set while the light was off waits for the turn-on, and a level
+  // turns the light on just as well as On does.
+  private applyStagedColor(action: { action: string; data?: object }) {
+    if (action.action !== "light.turn_on") {
+      return;
+    }
+    const staged = peekPendingColorStaging(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
+    if (staged) {
+      action.data = { ...staged, ...action.data };
+    }
+  }
+
+  // A WithOnOff command that ends at the minimum level means off (1.6.7.6).
+  // A cover shown as a light closes through its own level action instead.
+  private turnOffAtMinLevel(
+    withOnOff: boolean,
+    level: number,
+    action: string,
+  ): boolean {
+    if (
+      !withOnOff ||
+      action !== "light.turn_on" ||
+      level > this.minLevel ||
+      !this.agent.has(OnOffServer)
+    ) {
+      return false;
+    }
+    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
+    this.state.currentLevel = this.minLevel;
+    optimisticLevelState.delete(entityId);
+    this.agent.get(OnOffServer).off();
+    // Not an Off command: a level right after it is a slider on its way up,
+    // not the level Google stores after an Off (#434).
+    lastTurnOffTimestamps.delete(entityId);
+    return true;
   }
 
   // These overrides skip the matter.js OnOff coupling. Only light.turn_on is

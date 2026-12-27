@@ -108,8 +108,8 @@ async function mount(entity: HomeAssistantEntityInformation) {
   return { server, endpoint };
 }
 
-// Controller -> HA: drive moveToLevelWithOnOff and return the brightness HAMH
-// forwards to light.turn_on.
+// Controller -> HA: drive moveToLevel and return the brightness HAMH forwards
+// to light.turn_on. Not WithOnOff, level 1 would turn the light off there.
 async function levelToBrightness(level: number): Promise<number | undefined> {
   const entityId = `light.l402_${counter}`;
   const { server, endpoint } = await mount(lightEntity(entityId, 200));
@@ -117,7 +117,7 @@ async function levelToBrightness(level: number): Promise<number | undefined> {
   await endpoint.act(async (agent) => {
     // biome-ignore lint/suspicious/noExplicitAny: drive the controller command
     const a = agent as any;
-    await a.levelControl.moveToLevelWithOnOff({
+    await a.levelControl.moveToLevel({
       level,
       transitionTime: 0,
       optionsMask: {},

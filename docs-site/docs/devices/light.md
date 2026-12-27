@@ -17,11 +17,11 @@ Home Assistant lights are automatically mapped to the appropriate Matter light t
 ## Features
 
 - **On/Off**, Power control via `light.turn_on` / `light.turn_off`
-- **Brightness**, HA brightness (0-255) mapped to Matter Level (0-254)
+- **Brightness**, HA brightness (0-255) mapped to Matter Level (0-254). A brightness command with On/Off that ends at the minimum level turns the light off, as the Matter spec asks
 - **Color Temperature**, HA `color_temp_kelvin` mapped to Matter Color Temperature (mireds). Min/max range taken from `min_color_temp_kelvin` / `max_color_temp_kelvin` attributes
 - **Color (Hue/Saturation)**, HA `hs_color`, `rgb_color`, `xy_color`, `rgbw_color`, or `rgbww_color` converted to Matter Hue/Saturation
 - **Battery**, Optional battery level from entity attribute or mapped sensor
-- **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on (`executeIfOff` + `pendingColorStaging`)
+- **Adaptive Lighting**, Color changes while light is off are staged and merged on turn-on, by an On or by a brightness command (`executeIfOff` + `pendingColorStaging`)
 
 ## Power & Energy Measurement
 
