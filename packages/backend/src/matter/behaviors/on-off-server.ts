@@ -77,6 +77,8 @@ export interface OnOffConfig {
 class OnOffServerBase extends Base {
   declare state: OnOffServerBase.State;
   declare internal: OnOffServerBase.Internal;
+  // Seconds, set only while offWithTransition() runs off()
+  private offTransition?: number;
 
   override async initialize() {
     await super.initialize();
@@ -165,6 +167,15 @@ class OnOffServerBase extends Base {
     }
   }
 
+  offWithTransition(seconds: number) {
+    this.offTransition = seconds;
+    try {
+      return this.off();
+    } finally {
+      this.offTransition = undefined;
+    }
+  }
+
   override off() {
     const { turnOff } = this.state.config;
     if (turnOff === null) {
@@ -172,9 +183,20 @@ class OnOffServerBase extends Base {
       return;
     }
     const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
-    const action = turnOff
+    let action = turnOff
       ? turnOff(void 0, this.agent)
       : defaultOnOffAction(homeAssistant.entityId, false);
+    // homeassistant.turn_off has no transition, light.turn_off does
+    if (
+      this.offTransition != null &&
+      action?.action === "homeassistant.turn_off" &&
+      homeAssistant.entityId.startsWith("light.")
+    ) {
+      action = {
+        action: "light.turn_off",
+        data: { transition: this.offTransition },
+      };
+    }
     // Set onOff immediately so the controller gets instant feedback in the
     // command response. Without this, Apple Home shows "Turning off..." until
     // the async HA WebSocket state update arrives (#219).
@@ -312,6 +334,11 @@ class PlugOnOffServerBase extends OnOffServerBase.with("Lighting") {
 
 export function PlugOnOffServer(config: OnOffConfig = {}) {
   return PlugOnOffServerBase.set({ config });
+}
+
+// Off at the end of a level command, the light fades out over its transition
+export function turnOffWithTransition(agent: Agent, seconds: number) {
+  agent.get(OnOffServerBase).offWithTransition(seconds);
 }
 
 export function setOptimisticOnOff(entityId: string, expectedOnOff: boolean) {

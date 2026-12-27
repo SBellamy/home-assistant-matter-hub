@@ -17,6 +17,7 @@ import {
 } from "../../../../services/home-assistant/home-assistant-actions.js";
 import type { HomeAssistantClient } from "../../../../services/home-assistant/home-assistant-client.js";
 import { HomeAssistantConfig } from "../../../../services/home-assistant/home-assistant-config.js";
+import { HomeAssistantEntityBehavior } from "../../../behaviors/home-assistant-entity-behavior.js";
 import { AggregatorEndpoint } from "../../aggregator-endpoint.js";
 import { CoverDevice } from "../cover/index.js";
 import { LightDevice } from "./index.js";
@@ -125,6 +126,11 @@ function onOf(endpoint: Endpoint): boolean {
   return (endpoint.state as any).onOff.onOff;
 }
 
+function levelOf(endpoint: Endpoint): number {
+  // biome-ignore lint/suspicious/noExplicitAny: inspect cluster state
+  return (endpoint.state as any).levelControl.currentLevel;
+}
+
 const noOptions = { optionsMask: {}, optionsOverride: {} };
 
 describe("level WithOnOff turns Matter OnOff on", () => {
@@ -220,6 +226,15 @@ describe("level WithOnOff at the minimum level", () => {
       ...noOptions,
     });
 
+  const stepWithOnOff =
+    (stepMode: number, stepSize: number) => (agent: Agent) =>
+      agent.levelControl.stepWithOnOff({
+        stepMode,
+        stepSize,
+        transitionTime: null,
+        ...noOptions,
+      });
+
   async function mountOn(brightness = 128) {
     const light = hsLight(`light.min_${counter}`);
     light.state.state = "on";
@@ -254,7 +269,45 @@ describe("level WithOnOff at the minimum level", () => {
     await act(endpoint, moveWithOnOff(1));
 
     expect(onOf(endpoint)).toBe(false);
-    expect(calls.map((c) => c.action)).not.toContain("light.turn_on");
+    expect(calls).toEqual([]);
+  });
+
+  it("shows a light that a wall switch turns on right after that", async () => {
+    const light = hsLight(`light.min_${counter}`);
+    const endpoint = await mount(light);
+
+    await act(endpoint, moveWithOnOff(1));
+    await endpoint.setStateOf(HomeAssistantEntityBehavior, {
+      entity: { ...light, state: { ...light.state, state: "on" } },
+    });
+
+    expect(onOf(endpoint)).toBe(true);
+  });
+
+  // Level 1 on an off light makes Apple Home turn it on at 100% (#225)
+  it("keeps the level it had, as an Off does", async () => {
+    const endpoint = await mountOn();
+
+    await act(endpoint, moveWithOnOff(1));
+
+    expect(levelOf(endpoint)).toBe(127);
+  });
+
+  it("fades out over the transition", async () => {
+    const endpoint = await mountOn();
+
+    await act(endpoint, (agent) =>
+      agent.levelControl.moveToLevelWithOnOff({
+        level: 0,
+        transitionTime: 300,
+        ...noOptions,
+      }),
+    );
+
+    expect(onOf(endpoint)).toBe(false);
+    expect(calls).toEqual([
+      { action: "light.turn_off", data: { transition: 30 } },
+    ]);
   });
 
   it("follows a slider that touches the minimum and goes up again", async () => {
@@ -267,6 +320,81 @@ describe("level WithOnOff at the minimum level", () => {
     expect(calls).toEqual([
       { action: "homeassistant.turn_off" },
       { action: "light.turn_on", data: { brightness: 100 } },
+    ]);
+  });
+
+  // HA still reports the old brightness, the level must get through anyway
+  it("goes back to the level it had before", async () => {
+    const endpoint = await mountOn();
+
+    await act(endpoint, moveWithOnOff(1));
+    await act(endpoint, moveWithOnOff(127));
+
+    expect(onOf(endpoint)).toBe(true);
+    expect(calls).toEqual([
+      { action: "homeassistant.turn_off" },
+      { action: "light.turn_on", data: { brightness: 128 } },
+    ]);
+  });
+
+  it("comes back on a step up from full brightness", async () => {
+    const endpoint = await mountOn(255);
+
+    await act(endpoint, moveWithOnOff(1));
+    await act(endpoint, stepWithOnOff(0, 30));
+
+    expect(onOf(endpoint)).toBe(true);
+    expect(calls).toEqual([
+      { action: "homeassistant.turn_off" },
+      { action: "light.turn_on", data: { brightness: 255 } },
+    ]);
+  });
+
+  // moveToLevel turns the light on in HA, Matter shows it only later
+  it("turns off a light whose turn-on is still on its way", async () => {
+    const endpoint = await mount(hsLight(`light.min_${counter}`));
+    calls.length = 0;
+
+    await act(endpoint, (agent) =>
+      agent.levelControl.moveToLevel({
+        level: 200,
+        transitionTime: null,
+        ...noOptions,
+      }),
+    );
+    await act(endpoint, moveWithOnOff(1));
+
+    expect(calls.map((c) => c.action)).toEqual([
+      "light.turn_on",
+      "homeassistant.turn_off",
+    ]);
+  });
+
+  it("stays off when more steps down follow", async () => {
+    const endpoint = await mountOn();
+
+    for (let i = 0; i < 5; i++) {
+      await act(endpoint, stepWithOnOff(1, 60));
+    }
+
+    expect(onOf(endpoint)).toBe(false);
+    expect(calls).toEqual([
+      { action: "light.turn_on", data: { brightness: 67 } },
+      { action: "light.turn_on", data: { brightness: 7 } },
+      { action: "homeassistant.turn_off" },
+    ]);
+  });
+
+  it("does not turn off on a step up", async () => {
+    const light = hsLight(`light.min_${counter}`);
+    Object.assign(light.state.attributes, { brightness: 0 });
+    const endpoint = await mount(light);
+    calls.length = 0;
+
+    await act(endpoint, stepWithOnOff(0, 1));
+
+    expect(calls).toEqual([
+      { action: "light.turn_on", data: { brightness: 1 } },
     ]);
   });
 

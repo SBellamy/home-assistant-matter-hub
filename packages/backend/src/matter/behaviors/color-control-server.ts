@@ -7,6 +7,7 @@ import { OnOffServer } from "@matter/main/behaviors";
 import { ColorControlServer as Base } from "@matter/main/behaviors/color-control";
 import { ColorControl } from "@matter/main/clusters";
 import type { ColorInstance } from "color";
+import type { HomeAssistantAction } from "../../services/home-assistant/home-assistant-actions.js";
 import { applyPatchState } from "../../utils/apply-patch-state.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
@@ -417,11 +418,7 @@ export class ColorControlServerBase extends FeaturedBase {
       timestamp: Date.now(),
     });
 
-    if (this.isLightOff()) {
-      pendingColorStaging.set(homeAssistant.entityId, action.data ?? {});
-      return;
-    }
-    homeAssistant.callAction(action);
+    this.sendOrStage(action);
   }
 
   override moveToColorTemperatureLogic(
@@ -442,7 +439,7 @@ export class ColorControlServerBase extends FeaturedBase {
       return;
     }
 
-    if (currentKelvin === targetKelvin) {
+    if (currentKelvin === targetKelvin && !this.hasStagedColor()) {
       return;
     }
 
@@ -458,11 +455,7 @@ export class ColorControlServerBase extends FeaturedBase {
       timestamp: Date.now(),
     });
 
-    if (this.isLightOff()) {
-      pendingColorStaging.set(homeAssistant.entityId, action.data ?? {});
-      return;
-    }
-    homeAssistant.callAction(action);
+    this.sendOrStage(action);
   }
 
   override moveToHueLogic(
@@ -501,7 +494,11 @@ export class ColorControlServerBase extends FeaturedBase {
     const [currentHue, currentSaturation] = haColor
       ? ColorConverter.toMatterHS(haColor)
       : [];
-    if (currentHue === targetHue && currentSaturation === targetSaturation) {
+    if (
+      currentHue === targetHue &&
+      currentSaturation === targetSaturation &&
+      !this.hasStagedColor()
+    ) {
       return;
     }
     const color = ColorConverter.fromMatterHS(targetHue, targetSaturation);
@@ -520,11 +517,7 @@ export class ColorControlServerBase extends FeaturedBase {
       timestamp: Date.now(),
     });
 
-    if (this.isLightOff()) {
-      pendingColorStaging.set(homeAssistant.entityId, action.data ?? {});
-      return;
-    }
-    homeAssistant.callAction(action);
+    this.sendOrStage(action);
   }
 
   override moveToColorLogic(
@@ -554,11 +547,29 @@ export class ColorControlServerBase extends FeaturedBase {
       timestamp: Date.now(),
     });
 
+    this.sendOrStage(action);
+  }
+
+  // Then even the color HA shows now has to replace the staged one
+  private hasStagedColor(): boolean {
+    return pendingColorStaging.has(
+      this.agent.get(HomeAssistantEntityBehavior).entityId,
+    );
+  }
+
+  private sendOrStage(action: HomeAssistantAction) {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    const { entityId } = homeAssistant;
     if (this.isLightOff()) {
-      pendingColorStaging.set(homeAssistant.entityId, action.data ?? {});
+      pendingColorStaging.set(entityId, action.data ?? {});
       return;
     }
     homeAssistant.callAction(action);
+    // Still staged means HA has not reported the turn-on yet. An On or a level
+    // sends the staged color once more then, so it has to be the newest one.
+    if (this.hasStagedColor()) {
+      pendingColorStaging.set(entityId, action.data ?? {});
+    }
   }
 
   // Matter's OnOff, not HA's state: it flips with the On or Off command while

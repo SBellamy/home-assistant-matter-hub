@@ -18,7 +18,7 @@ import type { FeatureSelection } from "../../utils/feature-selection.js";
 import { peekPendingColorStaging } from "./color-control-server.js";
 import { DefaultTransitionLevelControlServer as Base } from "./default-transition-level-control-server.js";
 import { HomeAssistantEntityBehavior } from "./home-assistant-entity-behavior.js";
-import { setOptimisticOnOff } from "./on-off-server.js";
+import { setOptimisticOnOff, turnOffWithTransition } from "./on-off-server.js";
 import type { ValueGetter, ValueSetter } from "./utils/cluster-config.js";
 
 // Which controller sent the current command, resolved through its fabric.
@@ -248,10 +248,21 @@ export class LevelControlServerBase extends FeaturedBase {
 
     const targetPercent = targetLevel / this.maxLevel;
     const action = config.moveToLevelPercent(targetPercent, this.agent);
-    if (this.turnOffAtMinLevel(withOnOff, targetLevel, action.action)) {
-      return;
+    if (direction < 0 && this.switchesLight(withOnOff, action.action)) {
+      // Already off, but HA may still report the old brightness. Stepping down
+      // from that would turn the light on again.
+      if (this.isOff()) {
+        return;
+      }
+      if (targetLevel <= this.minLevel) {
+        this.turnOff(transitionTime);
+        return;
+      }
     }
-    if (currentLevel === targetLevel) {
+    if (
+      currentLevel === targetLevel &&
+      !(this.switchesLight(withOnOff, action.action) && this.isOff())
+    ) {
       return;
     }
     this.applyStagedColor(action);
@@ -358,7 +369,9 @@ export class LevelControlServerBase extends FeaturedBase {
     }
 
     const action = config.moveToLevelPercent(levelPercent, this.agent);
-    if (this.turnOffAtMinLevel(withOnOff, level, action.action)) {
+    const switchesLight = this.switchesLight(withOnOff, action.action);
+    if (switchesLight && level <= this.minLevel) {
+      this.turnOff(transitionTime);
       return;
     }
 
@@ -369,15 +382,15 @@ export class LevelControlServerBase extends FeaturedBase {
     // Skip a level HA already shows, but not while an earlier write is still
     // in flight: HA's stale value would swallow the newer target.
     // Some lights keep brightness while off, so off never counts, and an
-    // assumed_state entity may not show the real level at all.
-    const pending = optimisticLevelState.get(entityId);
+    // assumed_state entity may not show the real level at all. Right after a
+    // Matter off HA still shows on, but the light needs the level to come back.
     if (
+      !(switchesLight && this.isOff()) &&
       homeAssistant.entity.state?.state !== "off" &&
       homeAssistant.entity.state?.attributes?.assumed_state !== true &&
       current != null &&
       Math.round(current * this.maxLevel) === level &&
-      (pending == null ||
-        Date.now() - pending.timestamp > OPTIMISTIC_TIMEOUT_MS)
+      !this.levelInFlight(entityId)
     ) {
       return;
     }
@@ -428,40 +441,57 @@ export class LevelControlServerBase extends FeaturedBase {
     }
   }
 
+  // A level went out and HA has not confirmed it yet
+  private levelInFlight(entityId: string): boolean {
+    const pending = optimisticLevelState.get(entityId);
+    return (
+      pending != null && Date.now() - pending.timestamp <= OPTIMISTIC_TIMEOUT_MS
+    );
+  }
+
+  // Whether a level command also switches the light. A cover shown as a light
+  // opens and closes through its own level action instead.
+  private switchesLight(withOnOff: boolean, action: string): boolean {
+    return (
+      withOnOff && action === "light.turn_on" && this.agent.has(OnOffServer)
+    );
+  }
+
+  private isOff(): boolean {
+    return !this.agent.get(OnOffServer).state.onOff;
+  }
+
   // A WithOnOff command that ends at the minimum level means off (1.6.7.6).
-  // A cover shown as a light closes through its own level action instead.
-  private turnOffAtMinLevel(
-    withOnOff: boolean,
-    level: number,
-    action: string,
-  ): boolean {
+  // The level stays what it was, as after an Off: Apple Home turns a light
+  // that is off at level 1 back on at 100% (#225).
+  private turnOff(transitionTime: Duration | null) {
+    const homeAssistant = this.agent.get(HomeAssistantEntityBehavior);
+    const { state } = homeAssistant.entity;
+    // One more off would hide a wall switch that turns the light on next. An
+    // assumed_state entity may not be off for real, and a level on its way
+    // turns the light on, so those get one.
     if (
-      !withOnOff ||
-      action !== "light.turn_on" ||
-      level > this.minLevel ||
-      !this.agent.has(OnOffServer)
+      this.isOff() &&
+      state?.state === "off" &&
+      state.attributes?.assumed_state !== true &&
+      !this.levelInFlight(homeAssistant.entityId)
     ) {
-      return false;
+      return;
     }
-    const { entityId } = this.agent.get(HomeAssistantEntityBehavior);
-    this.state.currentLevel = this.minLevel;
-    optimisticLevelState.delete(entityId);
-    this.agent.get(OnOffServer).off();
+    if (transitionTime != null && transitionTime > 0) {
+      turnOffWithTransition(this.agent, Seconds.fractionalOf(transitionTime));
+    } else {
+      this.agent.get(OnOffServer).off();
+    }
     // Not an Off command: a level right after it is a slider on its way up,
     // not the level Google stores after an Off (#434).
-    lastTurnOffTimestamps.delete(entityId);
-    return true;
+    lastTurnOffTimestamps.delete(homeAssistant.entityId);
   }
 
   // These overrides skip the matter.js OnOff coupling. Only light.turn_on is
   // sure to turn the entity on in HA, so only then OnOff follows as on() does.
   private turnOnWithLevel(withOnOff: boolean, level: number, action: string) {
-    if (
-      !withOnOff ||
-      action !== "light.turn_on" ||
-      level <= this.minLevel ||
-      !this.agent.has(OnOffServer)
-    ) {
+    if (!this.switchesLight(withOnOff, action) || level <= this.minLevel) {
       return;
     }
     const onOff = this.agent.get(OnOffServer);

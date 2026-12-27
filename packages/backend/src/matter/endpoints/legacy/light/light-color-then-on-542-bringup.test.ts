@@ -159,6 +159,15 @@ const red = (e: Endpoint) =>
       ...options,
     }),
   );
+const blue = (e: Endpoint) =>
+  e.act((a: Agent) =>
+    a.colorControl.moveToHueAndSaturation({
+      hue: 169,
+      saturation: 254,
+      transitionTime: 0,
+      ...options,
+    }),
+  );
 const level = (e: Endpoint, value: number) =>
   e.act((a: Agent) =>
     a.levelControl.moveToLevel({ level: value, transitionTime: 2, ...options }),
@@ -343,6 +352,41 @@ describe("color then level on a light that is off", () => {
       },
       { service: "light.turn_on", data: { brightness: 128 } },
     ]);
+  });
+
+  // HA has not reported the light on yet, so the first color is still staged
+  it.each([
+    ["a level", "e", (e: Endpoint) => levelWithOnOff(e, 50)],
+    ["an On", "f", on],
+  ])("keeps a newer color when %s follows", async (_name, id, next) => {
+    const endpoint = await mount(rgbwLight(`light.lcl_${id}`, false));
+
+    await red(endpoint);
+    await levelWithOnOff(endpoint, 100);
+    await wait(150);
+    await blue(endpoint);
+    await wait(150);
+    await next(endpoint);
+    await settle();
+
+    const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
+    expect(colors.slice(0, 2)).toEqual([0, 100]);
+    expect(colors.slice(-2)).toEqual([240, 100]);
+  });
+
+  // HA still shows the light on and blue, right after the Off
+  it("goes back to the color HA still shows", async () => {
+    const endpoint = await mount(rgbwLight("light.lcl_g", true));
+
+    await endpoint.act((a: Agent) => a.onOff.off());
+    await red(endpoint);
+    await blue(endpoint);
+    await on(endpoint);
+    await levelWithOnOff(endpoint, 100);
+    await settle();
+
+    const colors = turnOns().flatMap((c) => c.data.hs_color ?? []);
+    expect(colors).toEqual([240, 100]);
   });
 
   it("does not repeat the color on a later level", async () => {
